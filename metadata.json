@@ -1,0 +1,6 @@
+{
+  "name": "SlideCraft AI",
+  "description": "Better ideas. Better slides. Better presentations. AI-powered presentation builder with intelligent layouts, licensed imagery, speaker notes, and editable PowerPoint export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
