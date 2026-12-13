@@ -1,8 +1,15 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  injectSeoIntoHtml,
+  resolvePublicBaseUrl,
+} from './server/seo.ts';
 import {
   generatePresentationWithGemini,
   isGeminiConfigured,
@@ -293,21 +300,47 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
   });
 });
 
+// Public SEO endpoints (registered before static and SPA handlers)
+app.get('/robots.txt', (req, res) => {
+  const baseUrl = resolvePublicBaseUrl(req);
+  res
+    .status(200)
+    .type('text/plain; charset=utf-8')
+    .setHeader('Cache-Control', 'public, max-age=3600')
+    .send(buildRobotsTxt(baseUrl));
+});
+
+app.get('/sitemap.xml', (req, res) => {
+  const baseUrl = resolvePublicBaseUrl(req);
+  if (!baseUrl) {
+    res.status(503).type('text/plain; charset=utf-8').send('Canonical site URL unavailable');
+    return;
+  }
+  res
+    .status(200)
+    .type('application/xml; charset=utf-8')
+    .setHeader('Cache-Control', 'public, max-age=3600')
+    .send(buildSitemapXml(baseUrl));
+});
+
 async function startServer() {
   if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');
+    const prodHtmlTemplate = fs.readFileSync(path.join(distDir, 'index.html'), 'utf-8');
+
     app.use(
       express.static(distDir, {
+        index: false,
         maxAge: '1d',
-        setHeaders(res, filePath) {
-          if (filePath.endsWith('.html')) {
-            res.setHeader('Cache-Control', 'no-cache');
-          }
-        },
       })
     );
-    app.get('/{*splat}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (req, res) => {
+      const html = injectSeoIntoHtml(prodHtmlTemplate, resolvePublicBaseUrl(req));
+      res
+        .status(200)
+        .type('text/html; charset=utf-8')
+        .setHeader('Cache-Control', 'no-cache')
+        .send(html);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
@@ -315,6 +348,18 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
+    app.get('/', async (req, res, next) => {
+      try {
+        const rawHtml = await fs.promises.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const html = injectSeoIntoHtml(transformed, resolvePublicBaseUrl(req));
+        res.status(200).type('text/html; charset=utf-8').send(html);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   }
 

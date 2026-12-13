@@ -24,6 +24,20 @@ export default function App() {
   });
 
   useEffect(() => {
+    const canonicalHref = `${window.location.origin}/`;
+    if (!document.querySelector('link[rel="canonical"]')) {
+      const link = document.createElement('link');
+      link.rel = 'canonical';
+      link.href = canonicalHref;
+      document.head.appendChild(link);
+    }
+    if (!document.querySelector('meta[property="og:url"]')) {
+      const meta = document.createElement('meta');
+      meta.setAttribute('property', 'og:url');
+      meta.content = canonicalHref;
+      document.head.appendChild(meta);
+    }
+
     void fetchApiJson<ApiCapabilities>('/api/capabilities').then((res) => {
       if (res.ok && res.data) {
         setCapabilities(res.data);

@@ -9,7 +9,8 @@ This document covers environment configuration, secret management, container bui
 | `GEMINI_API_KEY` | Recommended (optional if using Demo Mode only) | Google Cloud Secret Manager | Server-side Gemini API key (`@google/genai`). Never expose to client code or bake into Docker images. |
 | `NODE_ENV` | Yes (`production`) | Set in `Dockerfile` | Enables static SPA serving from `dist/`, structured JSON logs, and sanitized error responses. |
 | `PORT` | Yes (`8080` default) | Injected automatically by Cloud Run | HTTP listening port for the Express server. |
-| `APP_URL` | Optional | Cloud Run env var | Public service URL for reference links. |
+| `APP_URL` | Optional | Cloud Run env var | Public service URL for canonical SEO tags and `sitemap.xml`. |
+| `RENDER_EXTERNAL_URL` | Auto-injected on Render | Render runtime | Automatically used for canonical URL, Open Graph URLs, and `sitemap.xml`. |
 
 ## 2. Store `GEMINI_API_KEY` in Google Cloud Secret Manager
 

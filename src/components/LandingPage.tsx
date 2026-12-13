@@ -284,8 +284,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Turn raw topics into structured, editable PowerPoint decks.
                 </h1>
                 <p className="mt-5 text-base md:text-lg text-slate-300 leading-relaxed max-w-xl">
-                  SlideCraft AI pairs Gemini reasoning with seven purpose-built slide layouts, natural speaker notes,
-                  attributed imagery, and true `.pptx` export ready for PowerPoint or Google Slides.
+                  SlideCraft AI is a free AI presentation maker for school assignments, college lectures, and
+                  professional decks. Generate structured slides across seven intelligent layouts with natural speaker
+                  notes, licensed Wikimedia Commons imagery, and editable PowerPoint (`.pptx`) export.
                 </p>
 
                 <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -339,14 +340,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
         {/* Capabilities Section */}
         <section id="capabilities" className="mx-auto max-w-[1200px] px-6 py-16 md:py-20">
-          <div className="max-w-2xl mb-12">
+          <div className="max-w-3xl mb-12">
             <p className="text-sm font-semibold text-[#2563EB] mb-2">Architecture</p>
             <h2
               className="font-display text-3xl md:text-4xl font-bold tracking-tight text-[#0B162C]"
               style={{ textWrap: 'balance' }}
             >
-              Built for clarity from first outline to final `.pptx` export.
+              Built for school, college, and professional presentations from outline to `.pptx`.
             </h2>
+            <p className="mt-3 text-base text-slate-600 leading-relaxed">
+              Whether you are a student preparing a class report, a university researcher presenting findings, or a
+              team lead building an executive briefing, SlideCraft AI turns any topic into an editable slide deck you
+              can refine in the workspace, deliver in Presenter Mode, and export to PowerPoint.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
