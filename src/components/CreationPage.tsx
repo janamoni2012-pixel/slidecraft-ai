@@ -19,6 +19,7 @@ import type {
   PresentationConfig,
   PresentationDeck,
 } from '../types/presentation.ts';
+import { fetchApiJson } from '../utils/apiClient.ts';
 
 interface CreationPageProps {
   capabilities: ApiCapabilities | null;
@@ -70,8 +71,9 @@ export const CreationPage: React.FC<CreationPageProps> = ({
   };
 
   const runGeneration = async (forceDemo: boolean) => {
-    if (!topic.trim()) {
-      setErrorState({ message: 'Please enter a presentation topic before generating.' });
+    const trimmedTopic = topic.trim();
+    if (trimmedTopic.length < 3) {
+      setErrorState({ message: 'Please enter a presentation topic (at least 3 characters).' });
       return;
     }
 
@@ -84,7 +86,7 @@ export const CreationPage: React.FC<CreationPageProps> = ({
     }, 1100);
 
     const config: PresentationConfig = {
-      topic: topic.trim(),
+      topic: trimmedTopic,
       audience: audience.trim() || 'General Audience',
       knowledgeLevel,
       slideCount,
@@ -95,32 +97,24 @@ export const CreationPage: React.FC<CreationPageProps> = ({
     };
 
     try {
-      const response = await fetch('/api/presentations/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config, useDemoMode: forceDemo }),
-      });
+      const res = await fetchApiJson<{ deck?: PresentationDeck }>(
+        '/api/presentations/generate',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ config, useDemoMode: forceDemo }),
+        }
+      );
 
-      const data = (await response.json()) as {
-        deck?: PresentationDeck;
-        error?: string;
-        canUseDemoMode?: boolean;
-      };
-
-      if (!response.ok || !data.deck) {
+      if (!res.ok || !res.data?.deck) {
         setErrorState({
-          message: data.error || 'Unable to generate presentation right now.',
-          canUseDemoMode: data.canUseDemoMode,
+          message: res.error || 'Unable to generate presentation right now.',
+          canUseDemoMode: res.canUseDemoMode,
         });
         return;
       }
 
-      onDeckCreated(data.deck);
-    } catch {
-      setErrorState({
-        message: 'Network error while reaching the presentation generator.',
-        canUseDemoMode: true,
-      });
+      onDeckCreated(res.data.deck);
     } finally {
       window.clearInterval(stageTimer);
       setIsGenerating(false);

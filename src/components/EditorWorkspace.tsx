@@ -25,6 +25,7 @@ import type {
   SlideImage,
   SlideLayout,
 } from '../types/presentation.ts';
+import { fetchApiJson, safeExternalUrl } from '../utils/apiClient.ts';
 import { exportDeckToPptx } from '../utils/exportPptx.ts';
 import { PresentModal } from './PresentModal.tsx';
 import { SlideCanvas } from './SlideCanvas.tsx';
@@ -106,7 +107,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
   // Export state
   const [isExporting, setIsExporting] = useState(false);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Image search state
   const [imageQuery, setImageQuery] = useState('');
@@ -177,11 +181,15 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setIsExporting(true);
     setExportStatus(null);
     try {
-      await exportDeckToPptx(deck);
-      setExportStatus('PowerPoint (.pptx) downloaded');
-      window.setTimeout(() => setExportStatus(null), 3500);
+      const result = await exportDeckToPptx(deck);
+      const message =
+        result.skippedImages > 0
+          ? `Downloaded ${result.fileName} (${result.skippedImages} remote image(s) skipped due to host timeout)`
+          : `Downloaded ${result.fileName}`;
+      setExportStatus({ type: 'success', message });
+      window.setTimeout(() => setExportStatus(null), 4000);
     } catch {
-      setExportStatus('Export failed. Please try again.');
+      setExportStatus({ type: 'error', message: 'PowerPoint export failed. Please try again.' });
     } finally {
       setIsExporting(false);
     }
@@ -191,20 +199,23 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     const q = (customQuery ?? imageQuery) || activeSlide?.imageQuery || deck.title;
     setIsSearchingImages(true);
     setImageSearchNote(null);
-    try {
-      const res = await fetch(`/api/images/search?q=${encodeURIComponent(q)}`);
-      const data = (await res.json()) as { images?: SlideImage[]; source?: string };
-      setImageResults(data.images || []);
-      if (data.source === 'fallback') {
-        setImageSearchNote('Showing built-in SlideCraft Studio assets (live Wikimedia search unavailable).');
-      } else if (!data.images || data.images.length === 0) {
-        setImageSearchNote('No matching images found. Try broader keywords.');
-      }
-    } catch {
-      setImageSearchNote('Could not reach image search endpoint.');
-    } finally {
+    const res = await fetchApiJson<{ images?: SlideImage[]; source?: string }>(
+      `/api/images/search?q=${encodeURIComponent(q)}`
+    );
+    if (!res.ok || !res.data) {
+      setImageSearchNote(res.error || 'Could not search images right now.');
       setIsSearchingImages(false);
+      return;
     }
+
+    const images = res.data.images || [];
+    setImageResults(images);
+    if (res.data.source === 'fallback') {
+      setImageSearchNote('Showing built-in SlideCraft Studio assets (live Wikimedia search unavailable).');
+    } else if (images.length === 0) {
+      setImageSearchNote('No matching images found. Try broader keywords.');
+    }
+    setIsSearchingImages(false);
   };
 
   const handleRegenerateSlide = async (forceDemo = false) => {
@@ -214,8 +225,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
     const shouldUseDemo = forceDemo || deck.mode === 'demo' || !(capabilities?.geminiConfigured ?? true);
 
-    try {
-      const res = await fetch('/api/slides/regenerate', {
+    const res = await fetchApiJson<{ slide?: Slide; mode?: 'gemini' | 'demo' }>(
+      '/api/slides/regenerate',
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -225,35 +237,24 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           instruction: regenInstruction,
           useDemoMode: shouldUseDemo,
         }),
-      });
-      const data = (await res.json()) as {
-        slide?: Slide;
-        mode?: 'gemini' | 'demo';
-        error?: string;
-        canUseDemoMode?: boolean;
-      };
-
-      if (!res.ok || !data.slide) {
-        setRegenError({
-          message: data.error || 'Could not regenerate slide.',
-          canUseDemoMode: data.canUseDemoMode,
-        });
-        return;
       }
+    );
 
-      updateActiveSlide(() => data.slide!);
-      if (forceDemo && deck.mode !== 'demo') {
-        updateDeckMeta({ mode: 'demo' });
-      }
-      setRegenInstruction('');
-    } catch {
+    if (!res.ok || !res.data?.slide) {
       setRegenError({
-        message: 'Network error while regenerating slide.',
-        canUseDemoMode: true,
+        message: res.error || 'Could not regenerate slide.',
+        canUseDemoMode: res.canUseDemoMode,
       });
-    } finally {
       setIsRegenerating(false);
+      return;
     }
+
+    updateActiveSlide(() => res.data!.slide!);
+    if (forceDemo && deck.mode !== 'demo') {
+      updateDeckMeta({ mode: 'demo' });
+    }
+    setRegenInstruction('');
+    setIsRegenerating(false);
   };
 
   const notesMetrics = useMemo(() => {
@@ -340,7 +341,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             >
               {isExporting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : exportStatus === 'PowerPoint (.pptx) downloaded' ? (
+              ) : exportStatus?.type === 'success' ? (
                 <Check className="w-3.5 h-3.5" />
               ) : (
                 <FileDown className="w-3.5 h-3.5" />
@@ -351,7 +352,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         </div>
 
         {exportStatus && (
-          <div className="mt-2 text-xs font-medium text-[#2563EB] text-right">{exportStatus}</div>
+          <div
+            className={`mt-2 text-xs font-medium text-right ${
+              exportStatus.type === 'error' ? 'text-red-600' : 'text-[#2563EB]'
+            }`}
+          >
+            {exportStatus.message}
+          </div>
         )}
       </header>
 
@@ -900,15 +907,21 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                         <p className="font-semibold text-[#0B162C] truncate">{activeSlide.image.title}</p>
                         <p className="text-slate-600">Author: {activeSlide.image.author}</p>
                         <p className="text-slate-600">License: {activeSlide.image.license}</p>
-                        <a
-                          href={activeSlide.image.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[#2563EB] hover:underline pt-1"
-                        >
-                          Source: {activeSlide.image.sourceName}
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
+                        {safeExternalUrl(activeSlide.image.sourceUrl) ? (
+                          <a
+                            href={safeExternalUrl(activeSlide.image.sourceUrl)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[#2563EB] hover:underline pt-1"
+                          >
+                            Source: {activeSlide.image.sourceName}
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-500 pt-1 block">
+                            Source: {activeSlide.image.sourceName}
+                          </span>
+                        )}
                       </div>
                     </div>
                   ) : (

@@ -16,21 +16,39 @@ const VALID_LAYOUTS: SlideLayout[] = [
   'conclusion',
 ];
 
+export function redactSensitiveText(input: string): string {
+  return input
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/sk-[A-Za-z0-9]{16,}/g, '[REDACTED_KEY]');
+}
+
 export function isGeminiConfigured(): boolean {
   const key = process.env.GEMINI_API_KEY?.trim();
   return Boolean(key && key !== 'MY_GEMINI_API_KEY' && key.length > 10);
 }
 
+function createServiceError(message: string, status: number, code: string): Error & {
+  status: number;
+  code: string;
+} {
+  const err = new Error(redactSensitiveText(message)) as Error & {
+    status: number;
+    code: string;
+  };
+  err.status = status;
+  err.code = code;
+  return err;
+}
+
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    const err = new Error('GEMINI_API_KEY is not configured in server environment.') as Error & {
-      status?: number;
-      code?: string;
-    };
-    err.status = 400;
-    err.code = 'MISSING_API_KEY';
-    throw err;
+    throw createServiceError(
+      'GEMINI_API_KEY is not configured in the server environment.',
+      400,
+      'MISSING_API_KEY'
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -42,6 +60,48 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function classifyGeminiError(err: unknown): Error & { status: number; code: string } {
+  const rawMessage = redactSensitiveText(
+    err instanceof Error ? err.message : String(err || 'Upstream AI service error')
+  );
+  const rawStatus = (err as { status?: number })?.status;
+
+  if (rawStatus === 403 || /PERMISSION_DENIED/i.test(rawMessage)) {
+    return createServiceError(
+      'Gemini API access was denied. Verify the server GEMINI_API_KEY permissions.',
+      403,
+      'PERMISSION_DENIED'
+    );
+  }
+  if (rawStatus === 400 && /API_KEY_INVALID|API key not valid/i.test(rawMessage)) {
+    return createServiceError(
+      'The configured Gemini API key is invalid. Please update GEMINI_API_KEY in server secrets.',
+      400,
+      'API_KEY_INVALID'
+    );
+  }
+  if (rawStatus === 429 || /RESOURCE_EXHAUSTED|quota/i.test(rawMessage)) {
+    return createServiceError(
+      'Gemini API quota limit reached. Wait a moment or use Demo Mode to continue.',
+      429,
+      'RESOURCE_EXHAUSTED'
+    );
+  }
+  if (rawStatus === 404 || /NOT_FOUND/i.test(rawMessage)) {
+    return createServiceError(
+      'Requested Gemini model was not found.',
+      502,
+      'MODEL_NOT_FOUND'
+    );
+  }
+
+  return createServiceError(
+    rawMessage || 'Failed to communicate with Gemini AI.',
+    rawStatus && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 502,
+    (err as { code?: string })?.code || 'UPSTREAM_AI_ERROR'
+  );
+}
+
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -51,7 +111,7 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
       lastError = err;
       const status = (err as { status?: number })?.status;
       if (status && status >= 400 && status < 500 && status !== 429) {
-        throw err;
+        throw classifyGeminiError(err);
       }
       if (attempt < maxRetries) {
         const delayMs = 600 * Math.pow(2, attempt);
@@ -59,7 +119,7 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
       }
     }
   }
-  throw lastError;
+  throw classifyGeminiError(lastError);
 }
 
 const SLIDE_SCHEMA = {
@@ -85,7 +145,8 @@ const SLIDE_SCHEMA = {
     bullets: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: '3 to 4 concise bullet points (10-18 words each) for introduction, explanation, or conclusion.',
+      description:
+        '3 to 4 concise bullet points (10-18 words each) for introduction, explanation, or conclusion.',
     },
     comparison: {
       type: Type.OBJECT,
@@ -240,16 +301,29 @@ ${config.additionalNotes ? `Additional Context: ${config.additionalNotes}` : ''}
 
   const rawText = response.text;
   if (!rawText) {
-    throw new Error('Gemini returned an empty response.');
+    throw createServiceError('Gemini returned an empty response.', 502, 'EMPTY_AI_RESPONSE');
   }
 
-  const parsed = JSON.parse(rawText) as {
-    title?: string;
-    subtitle?: string;
-    slides?: Partial<Slide>[];
-  };
+  let parsed: { title?: string; subtitle?: string; slides?: Partial<Slide>[] };
+  try {
+    parsed = JSON.parse(rawText) as {
+      title?: string;
+      subtitle?: string;
+      slides?: Partial<Slide>[];
+    };
+  } catch {
+    throw createServiceError(
+      'Received malformed structured output from Gemini. Please try generating again.',
+      502,
+      'MALFORMED_AI_JSON'
+    );
+  }
 
   const rawSlides = Array.isArray(parsed.slides) ? parsed.slides : [];
+  if (rawSlides.length === 0) {
+    throw createServiceError('Gemini returned no slides for this topic.', 502, 'EMPTY_SLIDES');
+  }
+
   const slides = rawSlides.map((s, idx) => sanitizeSlide(s, idx, rawSlides.length, config.topic));
 
   const now = new Date().toISOString();
@@ -293,7 +367,10 @@ Current Slide JSON: ${JSON.stringify({
     example: slide.example,
     speakerNotes: slide.speakerNotes,
   })}
-Revision Request: ${instruction?.trim() || 'Refresh and sharpen this slide with clearer structure, a stronger concrete example, and natural speaker notes.'}`;
+Revision Request: ${
+    instruction?.trim() ||
+    'Refresh and sharpen this slide with clearer structure, a stronger concrete example, and natural speaker notes.'
+  }`;
 
   const response = await withRetry(() =>
     ai.models.generateContent({
@@ -309,10 +386,20 @@ Revision Request: ${instruction?.trim() || 'Refresh and sharpen this slide with 
 
   const rawText = response.text;
   if (!rawText) {
-    throw new Error('Gemini returned an empty response while regenerating slide.');
+    throw createServiceError('Gemini returned an empty response while regenerating slide.', 502, 'EMPTY_AI_RESPONSE');
   }
 
-  const parsed = JSON.parse(rawText) as Partial<Slide>;
+  let parsed: Partial<Slide>;
+  try {
+    parsed = JSON.parse(rawText) as Partial<Slide>;
+  } catch {
+    throw createServiceError(
+      'Received malformed output while regenerating the slide. Please try again.',
+      502,
+      'MALFORMED_AI_JSON'
+    );
+  }
+
   const sanitized = sanitizeSlide(parsed, 1, 3, config.topic);
   return {
     ...sanitized,

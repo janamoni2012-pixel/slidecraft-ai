@@ -114,17 +114,20 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                 </p>
               )}
 
-              {!compact && slide.bullets.length > 0 && (
+              {!compact && slide.bullets.filter((b) => b.trim().length > 0).length > 0 && (
                 <ul className="mt-5 space-y-2 border-t border-white/15 pt-4">
-                  {slide.bullets.slice(0, 3).map((b, i) => (
-                    <li key={i} className="flex items-start gap-2.5 text-xs md:text-sm text-slate-200">
-                      <span
-                        className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: theme.accentHex }}
-                      />
-                      <span>{b}</span>
-                    </li>
-                  ))}
+                  {slide.bullets
+                    .filter((b) => b.trim().length > 0)
+                    .slice(0, 3)
+                    .map((b, i) => (
+                      <li key={i} className="flex items-start gap-2.5 text-xs md:text-sm text-slate-200">
+                        <span
+                          className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: theme.accentHex }}
+                        />
+                        <span>{b}</span>
+                      </li>
+                    ))}
                 </ul>
               )}
             </div>
@@ -211,12 +214,15 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                   {slide.comparison.leftTitle}
                 </h3>
                 <ul className={`space-y-1.5 ${compact ? 'text-[9px]' : 'text-xs md:text-sm'}`} style={{ color: theme.bodyHex }}>
-                  {slide.comparison.leftPoints.slice(0, 4).map((pt, idx) => (
-                    <li key={idx} className="flex items-start gap-2">
-                      <span className="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0 bg-slate-400" />
-                      <span className={compact ? 'line-clamp-2' : ''}>{pt}</span>
-                    </li>
-                  ))}
+                  {slide.comparison.leftPoints
+                    .filter((pt) => pt.trim().length > 0)
+                    .slice(0, 4)
+                    .map((pt, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0 bg-slate-400" />
+                        <span className={compact ? 'line-clamp-2' : ''}>{pt}</span>
+                      </li>
+                    ))}
                 </ul>
               </div>
 
@@ -234,15 +240,18 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                   {slide.comparison.rightTitle}
                 </h3>
                 <ul className={`space-y-1.5 ${compact ? 'text-[9px]' : 'text-xs md:text-sm'}`} style={{ color: theme.bodyHex }}>
-                  {slide.comparison.rightPoints.slice(0, 4).map((pt, idx) => (
-                    <li key={idx} className="flex items-start gap-2">
-                      <span
-                        className="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0"
-                        style={{ backgroundColor: theme.accentHex }}
-                      />
-                      <span className={compact ? 'line-clamp-2' : ''}>{pt}</span>
-                    </li>
-                  ))}
+                  {slide.comparison.rightPoints
+                    .filter((pt) => pt.trim().length > 0)
+                    .slice(0, 4)
+                    .map((pt, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span
+                          className="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: theme.accentHex }}
+                        />
+                        <span className={compact ? 'line-clamp-2' : ''}>{pt}</span>
+                      </li>
+                    ))}
                 </ul>
               </div>
             </div>
@@ -277,14 +286,17 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                   </div>
                 ))}
               </div>
-              {!compact && slide.bullets.length > 0 && (
+              {!compact && slide.bullets.filter((b) => b.trim().length > 0).length > 0 && (
                 <ul className="space-y-1 pt-1">
-                  {slide.bullets.slice(0, 2).map((b, idx) => (
-                    <li key={idx} className="flex items-start gap-2 text-xs" style={{ color: theme.bodyHex }}>
-                      <span className="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: theme.accentHex }} />
-                      <span>{b}</span>
-                    </li>
-                  ))}
+                  {slide.bullets
+                    .filter((b) => b.trim().length > 0)
+                    .slice(0, 2)
+                    .map((b, idx) => (
+                      <li key={idx} className="flex items-start gap-2 text-xs" style={{ color: theme.bodyHex }}>
+                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: theme.accentHex }} />
+                        <span>{b}</span>
+                      </li>
+                    ))}
                 </ul>
               )}
             </div>
@@ -372,15 +384,18 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             <div className={`grid h-full min-h-0 items-stretch gap-5 ${slide.image ? 'grid-cols-12' : 'grid-cols-1'}`}>
               <div className={`${slide.image ? 'col-span-7' : 'col-span-12'} flex flex-col justify-center`}>
                 <ul className={`space-y-2.5 ${compact ? 'text-[9px]' : 'text-xs md:text-sm lg:text-[15px]'}`}>
-                  {slide.bullets.slice(0, 5).map((bullet, idx) => (
-                    <li key={idx} className="flex items-start gap-2.5 leading-relaxed" style={{ color: theme.bodyHex }}>
-                      <span
-                        className="mt-2 h-1.5 w-1.5 rounded-full shrink-0"
-                        style={{ backgroundColor: theme.accentHex }}
-                      />
-                      <span className={compact ? 'line-clamp-2' : ''}>{bullet}</span>
-                    </li>
-                  ))}
+                  {slide.bullets
+                    .filter((b) => b.trim().length > 0)
+                    .slice(0, 5)
+                    .map((bullet, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5 leading-relaxed" style={{ color: theme.bodyHex }}>
+                        <span
+                          className="mt-2 h-1.5 w-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: theme.accentHex }}
+                        />
+                        <span className={compact ? 'line-clamp-2' : ''}>{bullet}</span>
+                      </li>
+                    ))}
                 </ul>
               </div>
 

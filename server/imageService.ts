@@ -8,6 +8,15 @@ const ALLOWED_IMAGE_HOSTS = new Set([
   'live.staticflickr.com',
 ]);
 
+const ALLOWED_PROXY_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+const MAX_PROXY_IMAGE_BYTES = 8 * 1024 * 1024;
+
 const FALLBACK_STUDIO_IMAGES: SlideImage[] = [
   {
     url: '/src/assets/images/hero_presentation_stage_1797147265053.jpg',
@@ -96,6 +105,7 @@ export async function searchWikimediaImages(
   limit = 6
 ): Promise<{ images: SlideImage[]; source: 'wikimedia' | 'fallback' }> {
   const cleanQuery = query.trim().slice(0, 120) || 'modern architecture technology';
+  const safeLimit = Math.max(1, Math.min(12, limit));
 
   try {
     const endpoint = new URL('https://commons.wikimedia.org/w/api.php');
@@ -103,7 +113,7 @@ export async function searchWikimediaImages(
     endpoint.searchParams.set('generator', 'search');
     endpoint.searchParams.set('gsrnamespace', '6');
     endpoint.searchParams.set('gsrsearch', `${cleanQuery} filetype:bitmap`);
-    endpoint.searchParams.set('gsrlimit', String(Math.min(18, limit * 3)));
+    endpoint.searchParams.set('gsrlimit', String(Math.min(20, safeLimit * 3)));
     endpoint.searchParams.set('prop', 'imageinfo');
     endpoint.searchParams.set('iiprop', 'url|extmetadata|mime|size');
     endpoint.searchParams.set('iiurlwidth', '1280');
@@ -169,7 +179,7 @@ export async function searchWikimediaImages(
         alt: title,
       });
 
-      if (results.length >= limit) break;
+      if (results.length >= safeLimit) break;
     }
 
     if (results.length > 0) {
@@ -180,14 +190,14 @@ export async function searchWikimediaImages(
   }
 
   return {
-    images: FALLBACK_STUDIO_IMAGES.slice(0, limit),
+    images: FALLBACK_STUDIO_IMAGES.slice(0, safeLimit),
     source: 'fallback',
   };
 }
 
-export async function attachLicensedImagesToSlides<T extends { layout: string; imageQuery: string; image?: SlideImage | null }>(
-  slides: T[]
-): Promise<T[]> {
+export async function attachLicensedImagesToSlides<
+  T extends { layout: string; imageQuery: string; image?: SlideImage | null }
+>(slides: T[]): Promise<T[]> {
   const imageLayouts = new Set(['introduction', 'explanation', 'example', 'conclusion']);
   const usedUrls = new Set<string>();
 
@@ -214,17 +224,20 @@ export function isAllowedProxyUrl(rawUrl: string): URL | null {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+
     const host = parsed.hostname.toLowerCase();
+    // Reject raw IPv4/IPv6 addresses and local domains
     if (
+      /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
+      host.includes(':') ||
       host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      host.endsWith('.local')
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
     ) {
       return null;
     }
+
     if (!ALLOWED_IMAGE_HOSTS.has(host)) {
       return null;
     }
@@ -232,4 +245,78 @@ export function isAllowedProxyUrl(rawUrl: string): URL | null {
   } catch {
     return null;
   }
+}
+
+export async function fetchSafeProxyImage(initialUrl: URL): Promise<{
+  ok: boolean;
+  status: number;
+  dataUri?: string;
+  error?: string;
+}> {
+  let currentUrl: URL = initialUrl;
+
+  for (let redirectHop = 0; redirectHop <= 2; redirectHop++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7000);
+
+    try {
+      const upstream = await fetch(currentUrl.toString(), {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'SlideCraftAI/1.0',
+        },
+      });
+      clearTimeout(timeout);
+
+      if (upstream.status >= 300 && upstream.status < 400) {
+        const location = upstream.headers.get('location');
+        if (!location) {
+          return { ok: false, status: 502, error: 'Upstream redirect missing Location header.' };
+        }
+        const resolved = new URL(location, currentUrl).toString();
+        const nextAllowed = isAllowedProxyUrl(resolved);
+        if (!nextAllowed) {
+          return { ok: false, status: 400, error: 'Redirect target is not an allowed image host.' };
+        }
+        currentUrl = nextAllowed;
+        continue;
+      }
+
+      if (!upstream.ok) {
+        return { ok: false, status: 502, error: `Upstream image host returned ${upstream.status}.` };
+      }
+
+      const rawContentType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!ALLOWED_PROXY_MIME_TYPES.has(rawContentType)) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Unsupported image format. Only JPEG, PNG, WebP, and GIF images are supported.',
+        };
+      }
+
+      const contentLength = Number(upstream.headers.get('content-length') || 0);
+      if (contentLength > MAX_PROXY_IMAGE_BYTES) {
+        return { ok: false, status: 413, error: 'Image exceeds 8MB limit.' };
+      }
+
+      const arrayBuffer = await upstream.arrayBuffer();
+      if (arrayBuffer.byteLength > MAX_PROXY_IMAGE_BYTES) {
+        return { ok: false, status: 413, error: 'Image exceeds 8MB limit.' };
+      }
+
+      const base64 = Buffer.from(arrayBuffer).toString('base64');
+      return {
+        ok: true,
+        status: 200,
+        dataUri: `data:${rawContentType};base64,${base64}`,
+      };
+    } catch {
+      clearTimeout(timeout);
+      return { ok: false, status: 504, error: 'Timed out or failed fetching remote image.' };
+    }
+  }
+
+  return { ok: false, status: 502, error: 'Too many redirects from image host.' };
 }

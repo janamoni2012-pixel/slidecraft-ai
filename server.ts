@@ -1,27 +1,106 @@
 import 'dotenv/config';
-import express from 'express';
+import crypto from 'crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   generatePresentationWithGemini,
   isGeminiConfigured,
+  redactSensitiveText,
   regenerateSlideWithGemini,
 } from './server/geminiService.ts';
 import {
   attachLicensedImagesToSlides,
+  fetchSafeProxyImage,
   isAllowedProxyUrl,
   searchWikimediaImages,
 } from './server/imageService.ts';
 import { generateDemoDeck, regenerateDemoSlide } from './server/demoDeckGenerator.ts';
-import type { PresentationConfig, Slide } from './src/types/presentation.ts';
+import { createRateLimiter } from './server/middleware/rateLimiter.ts';
+import {
+  validateGenerateRequest,
+  validateImageSearchQuery,
+  validateRegenerateRequest,
+} from './server/validation/schemas.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const isProduction = process.env.NODE_ENV === 'production';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '2mb' }));
+// Cloud Run sits behind Google's load balancer; trust first proxy hop for accurate rate-limit client IPs
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// Production security headers (preserve iframe embed compatibility for AI Studio preview)
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+// Request ID + structured access logging
+app.use((req, res, next) => {
+  const requestId = req.header('x-request-id') || crypto.randomUUID();
+  res.setHeader('X-Request-Id', requestId);
+  const startedAt = Date.now();
+
+  res.on('finish', () => {
+    if (!req.path.startsWith('/api')) return;
+    const durationMs = Date.now() - startedAt;
+    if (isProduction) {
+      console.log(
+        JSON.stringify({
+          severity: res.statusCode >= 500 ? 'ERROR' : res.statusCode >= 400 ? 'WARNING' : 'INFO',
+          requestId,
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs,
+        })
+      );
+    }
+  });
+
+  next();
+});
+
+app.use(express.json({ limit: '1mb' }));
+
+// Tiered API rate limiters
+const generalApiLimiter = createRateLimiter({
+  name: 'api-general',
+  windowMs: 60_000,
+  maxRequests: 120,
+});
+
+const aiGenerationLimiter = createRateLimiter({
+  name: 'ai-generation',
+  windowMs: 60_000,
+  maxRequests: 12,
+});
+
+const imageApiLimiter = createRateLimiter({
+  name: 'image-api',
+  windowMs: 60_000,
+  maxRequests: 45,
+});
+
+// Cloud Run health check (un-throttled)
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'slidecraft-ai',
+    uptimeSeconds: Math.round(process.uptime()),
+    geminiConfigured: isGeminiConfigured(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.use('/api', generalApiLimiter);
 
 app.get('/api/capabilities', (_req, res) => {
   res.json({
@@ -30,29 +109,22 @@ app.get('/api/capabilities', (_req, res) => {
   });
 });
 
-app.post('/api/presentations/generate', async (req, res) => {
+app.post('/api/presentations/generate', aiGenerationLimiter, async (req, res, next) => {
   try {
-    const body = req.body as { config?: PresentationConfig; useDemoMode?: boolean };
-    const config = body?.config;
-
-    if (!config || typeof config.topic !== 'string' || !config.topic.trim()) {
-      res.status(400).json({ error: 'Please provide a presentation topic.' });
+    const validation = validateGenerateRequest(req.body);
+    if (!validation.ok || !validation.data) {
+      res.status(400).json({
+        error: validation.errors?.[0] || 'Invalid presentation parameters.',
+        details: validation.errors,
+        code: 'VALIDATION_ERROR',
+      });
       return;
     }
 
-    const sanitizedConfig: PresentationConfig = {
-      topic: config.topic.trim().slice(0, 300),
-      audience: (config.audience || 'General Audience').trim().slice(0, 150),
-      knowledgeLevel: config.knowledgeLevel || 'Intermediate',
-      slideCount: Math.max(3, Math.min(16, Number(config.slideCount) || 8)),
-      duration: (config.duration || '15 min').trim().slice(0, 40),
-      language: (config.language || 'English').trim().slice(0, 60),
-      designStyle: config.designStyle || 'Executive Navy',
-      additionalNotes: typeof config.additionalNotes === 'string' ? config.additionalNotes.trim().slice(0, 800) : undefined,
-    };
+    const { config, useDemoMode } = validation.data;
 
-    if (body.useDemoMode) {
-      const demoDeck = generateDemoDeck(sanitizedConfig);
+    if (useDemoMode) {
+      const demoDeck = generateDemoDeck(config);
       demoDeck.slides = await attachLicensedImagesToSlides(demoDeck.slides);
       res.json({ deck: demoDeck, mode: 'demo' });
       return;
@@ -60,51 +132,55 @@ app.post('/api/presentations/generate', async (req, res) => {
 
     if (!isGeminiConfigured()) {
       res.status(400).json({
-        error: 'Gemini API key is not configured on the server. Enable Demo Mode to test the complete workflow, or configure GEMINI_API_KEY in Settings > Secrets.',
+        error:
+          'Gemini API key is not configured on the server. Enable Demo Mode to test the complete workflow, or configure GEMINI_API_KEY in server secrets.',
         code: 'MISSING_API_KEY',
         canUseDemoMode: true,
       });
       return;
     }
 
-    const deck = await generatePresentationWithGemini(sanitizedConfig);
+    const deck = await generatePresentationWithGemini(config);
     deck.slides = await attachLicensedImagesToSlides(deck.slides);
     res.json({ deck, mode: 'gemini' });
   } catch (error: unknown) {
     const err = error as { status?: number; code?: string; message?: string };
-    const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;
-    res.status(status).json({
-      error: err.message || 'Failed to generate presentation with Gemini.',
-      code: err.code || 'GENERATION_FAILED',
-      canUseDemoMode: true,
-    });
+    if (err.status && err.status >= 400 && err.status < 600) {
+      res.status(err.status).json({
+        error: redactSensitiveText(err.message || 'Failed to generate presentation with Gemini.'),
+        code: err.code || 'GENERATION_FAILED',
+        canUseDemoMode: true,
+      });
+      return;
+    }
+    next(error);
   }
 });
 
-app.post('/api/slides/regenerate', async (req, res) => {
+app.post('/api/slides/regenerate', aiGenerationLimiter, async (req, res, next) => {
   try {
-    const body = req.body as {
-      slide?: Slide;
-      deckTitle?: string;
-      config?: PresentationConfig;
-      instruction?: string;
-      useDemoMode?: boolean;
-    };
-
-    if (!body?.slide || !body?.config) {
-      res.status(400).json({ error: 'Slide and presentation config are required.' });
+    const validation = validateRegenerateRequest(req.body);
+    if (!validation.ok || !validation.data) {
+      res.status(400).json({
+        error: validation.errors?.[0] || 'Invalid slide regeneration payload.',
+        details: validation.errors,
+        code: 'VALIDATION_ERROR',
+      });
       return;
     }
 
-    if (body.useDemoMode) {
-      const updated = regenerateDemoSlide(body.slide, body.instruction);
+    const { slide, deckTitle, config, instruction, useDemoMode } = validation.data;
+
+    if (useDemoMode) {
+      const updated = regenerateDemoSlide(slide, instruction);
       res.json({ slide: updated, mode: 'demo' });
       return;
     }
 
     if (!isGeminiConfigured()) {
       res.status(400).json({
-        error: 'Gemini API key is not configured. Switch to Demo Mode or configure GEMINI_API_KEY in Settings > Secrets.',
+        error:
+          'Gemini API key is not configured. Switch to Demo Mode or configure GEMINI_API_KEY in server secrets.',
         code: 'MISSING_API_KEY',
         canUseDemoMode: true,
       });
@@ -112,79 +188,124 @@ app.post('/api/slides/regenerate', async (req, res) => {
     }
 
     const regenerated = await regenerateSlideWithGemini({
-      slide: body.slide,
-      deckTitle: body.deckTitle || body.config.topic,
-      config: body.config,
-      instruction: body.instruction,
+      slide,
+      deckTitle,
+      config,
+      instruction,
     });
 
     const [withImage] = await attachLicensedImagesToSlides([regenerated]);
     res.json({ slide: withImage, mode: 'gemini' });
   } catch (error: unknown) {
     const err = error as { status?: number; code?: string; message?: string };
-    const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;
-    res.status(status).json({
-      error: err.message || 'Failed to regenerate slide.',
-      code: err.code || 'REGENERATE_FAILED',
-      canUseDemoMode: true,
-    });
+    if (err.status && err.status >= 400 && err.status < 600) {
+      res.status(err.status).json({
+        error: redactSensitiveText(err.message || 'Failed to regenerate slide.'),
+        code: err.code || 'REGENERATE_FAILED',
+        canUseDemoMode: true,
+      });
+      return;
+    }
+    next(error);
   }
 });
 
-app.get('/api/images/search', async (req, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q : 'architecture technology';
-  const result = await searchWikimediaImages(q, 8);
-  res.json(result);
+app.get('/api/images/search', imageApiLimiter, async (req, res, next) => {
+  try {
+    const { query, limit } = validateImageSearchQuery(req.query.q, req.query.limit);
+    const result = await searchWikimediaImages(query, limit);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
 });
 
-app.get('/api/images/proxy', async (req, res) => {
-  const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-  const parsedUrl = isAllowedProxyUrl(rawUrl);
+app.get('/api/images/proxy', imageApiLimiter, async (req, res, next) => {
+  try {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const parsedUrl = isAllowedProxyUrl(rawUrl);
 
-  if (!parsedUrl) {
-    res.status(400).json({ error: 'URL is not an allowed HTTPS image host.' });
+    if (!parsedUrl) {
+      res.status(400).json({
+        error: 'URL is not an allowed HTTPS image host.',
+        code: 'INVALID_IMAGE_HOST',
+      });
+      return;
+    }
+
+    const result = await fetchSafeProxyImage(parsedUrl);
+    if (!result.ok || !result.dataUri) {
+      res.status(result.status).json({
+        error: result.error || 'Unable to fetch remote image for export.',
+        code: 'IMAGE_PROXY_ERROR',
+      });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json({ dataUri: result.dataUri });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Explicit 404 for unknown API endpoints
+app.use('/api', (_req, res) => {
+  res.status(404).json({
+    error: 'API endpoint not found.',
+    code: 'NOT_FOUND',
+  });
+});
+
+// Production error handler (never leaks stack traces or secrets)
+app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  const errorObj = err as { type?: string; status?: number; message?: string };
+  if (errorObj.type === 'entity.parse.failed') {
+    res.status(400).json({
+      error: 'Malformed JSON in request body.',
+      code: 'INVALID_JSON',
+    });
+    return;
+  }
+  if (errorObj.type === 'entity.too.large') {
+    res.status(413).json({
+      error: 'Request payload exceeds the 1MB limit.',
+      code: 'PAYLOAD_TOO_LARGE',
+    });
     return;
   }
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 7000);
-    const upstream = await fetch(parsedUrl.toString(), {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'SlideCraftAI/1.0',
-      },
-    });
-    clearTimeout(timeout);
+  const requestId = res.getHeader('X-Request-Id');
+  console.error(
+    JSON.stringify({
+      severity: 'ERROR',
+      requestId,
+      path: req.path,
+      message: redactSensitiveText(errorObj.message || 'Unhandled server error'),
+    })
+  );
 
-    if (!upstream.ok) {
-      res.status(502).json({ error: `Upstream image host returned ${upstream.status}` });
-      return;
-    }
-
-    const contentType = upstream.headers.get('content-type') || '';
-    if (!contentType.startsWith('image/')) {
-      res.status(400).json({ error: 'Upstream response is not an image.' });
-      return;
-    }
-
-    const arrayBuffer = await upstream.arrayBuffer();
-    if (arrayBuffer.byteLength > 8 * 1024 * 1024) {
-      res.status(413).json({ error: 'Image exceeds 8MB limit.' });
-      return;
-    }
-
-    const base64 = Buffer.from(arrayBuffer).toString('base64');
-    res.json({ dataUri: `data:${contentType.split(';')[0]};base64,${base64}` });
-  } catch {
-    res.status(502).json({ error: 'Unable to fetch remote image for export.' });
-  }
+  res.status(500).json({
+    error: 'An unexpected server error occurred. Please try again.',
+    code: 'INTERNAL_SERVER_ERROR',
+    requestId,
+  });
 });
 
 async function startServer() {
-  if (process.env.NODE_ENV === 'production') {
+  if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '1d',
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
@@ -197,9 +318,25 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SlideCraft AI server running on http://localhost:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`SlideCraft AI server running on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
   });
+
+  // Graceful Cloud Run shutdown
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}. Draining HTTP connections...`);
+    server.close(() => {
+      console.log('HTTP server closed cleanly.');
+      process.exit(0);
+    });
+    setTimeout(() => {
+      console.error('Force exiting after 10s shutdown timeout.');
+      process.exit(1);
+    }, 10_000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

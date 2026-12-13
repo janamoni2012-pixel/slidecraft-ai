@@ -141,7 +141,20 @@ function getHexPalette(style: PresentationDeck['config']['designStyle']) {
   };
 }
 
-export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
+function nonEmpty(items: string[] | undefined): string[] {
+  return Array.isArray(items) ? items.map((item) => item.trim()).filter(Boolean) : [];
+}
+
+export interface PptxExportResult {
+  fileName: string;
+  skippedImages: number;
+}
+
+export async function buildPptxDeck(deck: PresentationDeck): Promise<{
+  pptx: PptxGenJS;
+  fileName: string;
+  skippedImages: number;
+}> {
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_16x9';
   pptx.title = deck.title;
@@ -155,6 +168,13 @@ export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
   const imageUris = await Promise.all(
     deck.slides.map((s) => (s.image?.url ? resolveImageDataUri(s.image.url) : Promise.resolve(null)))
   );
+
+  let skippedImages = 0;
+  deck.slides.forEach((s, idx) => {
+    if (s.image?.url && !imageUris[idx]) {
+      skippedImages += 1;
+    }
+  });
 
   for (let i = 0; i < deck.slides.length; i++) {
     const slide = deck.slides[i];
@@ -215,9 +235,10 @@ export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
         });
       }
 
-      if (slide.bullets.length > 0) {
+      const introBullets = nonEmpty(slide.bullets).slice(0, 3);
+      if (introBullets.length > 0) {
         pptSlide.addText(
-          slide.bullets.slice(0, 3).map((b) => ({
+          introBullets.map((b) => ({
             text: b,
             options: { bullet: { code: '2022' }, breakLine: true, color: 'E2E8F0', fontSize: 11.5 },
           })),
@@ -293,21 +314,24 @@ export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
         bold: true,
         color: palette.title,
       });
-      pptSlide.addText(
-        leftPoints.slice(0, 5).map((pt) => ({
-          text: pt,
-          options: { bullet: { code: '2022' }, breakLine: true, color: palette.body, fontSize: 12 },
-        })),
-        {
-          x: 0.85,
-          y: 2.4,
-          w: 3.7,
-          h: 2.4,
-          fontFace: 'DM Sans',
-          paraSpaceAfter: 8,
-          valign: 'top',
-        }
-      );
+      const cleanLeft = nonEmpty(leftPoints).slice(0, 5);
+      if (cleanLeft.length > 0) {
+        pptSlide.addText(
+          cleanLeft.map((pt) => ({
+            text: pt,
+            options: { bullet: { code: '2022' }, breakLine: true, color: palette.body, fontSize: 12 },
+          })),
+          {
+            x: 0.85,
+            y: 2.4,
+            w: 3.7,
+            h: 2.4,
+            fontFace: 'DM Sans',
+            paraSpaceAfter: 8,
+            valign: 'top',
+          }
+        );
+      }
 
       // Right card
       pptSlide.addShape('rect', {
@@ -328,21 +352,24 @@ export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
         bold: true,
         color: palette.accent,
       });
-      pptSlide.addText(
-        rightPoints.slice(0, 5).map((pt) => ({
-          text: pt,
-          options: { bullet: { code: '2022' }, breakLine: true, color: palette.body, fontSize: 12 },
-        })),
-        {
-          x: 5.45,
-          y: 2.4,
-          w: 3.7,
-          h: 2.4,
-          fontFace: 'DM Sans',
-          paraSpaceAfter: 8,
-          valign: 'top',
-        }
-      );
+      const cleanRight = nonEmpty(rightPoints).slice(0, 5);
+      if (cleanRight.length > 0) {
+        pptSlide.addText(
+          cleanRight.map((pt) => ({
+            text: pt,
+            options: { bullet: { code: '2022' }, breakLine: true, color: palette.body, fontSize: 12 },
+          })),
+          {
+            x: 5.45,
+            y: 2.4,
+            w: 3.7,
+            h: 2.4,
+            fontFace: 'DM Sans',
+            paraSpaceAfter: 8,
+            valign: 'top',
+          }
+        );
+      }
     } else if (slide.layout === 'statistics' && slide.stats && slide.stats.length > 0) {
       const stats = slide.stats.slice(0, 3);
       const cardW = 2.78;
@@ -390,9 +417,10 @@ export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
         });
       });
 
-      if (slide.bullets.length > 0) {
+      const statBullets = nonEmpty(slide.bullets).slice(0, 2);
+      if (statBullets.length > 0) {
         pptSlide.addText(
-          slide.bullets.slice(0, 2).map((b) => ({
+          statBullets.map((b) => ({
             text: b,
             options: { bullet: { code: '2022' }, breakLine: true, color: palette.body, fontSize: 11.5 },
           })),
@@ -545,9 +573,10 @@ export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
       const hasImg = Boolean(imgData);
       const bulletW = hasImg ? 5.15 : 8.8;
 
-      if (slide.bullets.length > 0) {
+      const bodyBullets = nonEmpty(slide.bullets).slice(0, 5);
+      if (bodyBullets.length > 0) {
         pptSlide.addText(
-          slide.bullets.slice(0, 5).map((b) => ({
+          bodyBullets.map((b) => ({
             text: b,
             options: { bullet: { code: '2022' }, breakLine: true, color: palette.body, fontSize: 14 },
           })),
@@ -595,5 +624,15 @@ export async function exportDeckToPptx(deck: PresentationDeck): Promise<void> {
       .replace(/^-+|-+$/g, '')
       .slice(0, 50) || 'slidecraft-presentation';
 
-  await pptx.writeFile({ fileName: `${safeFileName}.pptx` });
+  return {
+    pptx,
+    fileName: `${safeFileName}.pptx`,
+    skippedImages,
+  };
+}
+
+export async function exportDeckToPptx(deck: PresentationDeck): Promise<PptxExportResult> {
+  const { pptx, fileName, skippedImages } = await buildPptxDeck(deck);
+  await pptx.writeFile({ fileName });
+  return { fileName, skippedImages };
 }
